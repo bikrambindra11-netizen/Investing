@@ -165,7 +165,7 @@ def m_lasso(Xtr, ytr, Xte):
     from sklearn.linear_model import LassoCV
     from sklearn.model_selection import TimeSeriesSplit
     a, b = _std(Xtr, Xte)
-    m = LassoCV(cv=TimeSeriesSplit(5), n_alphas=40, max_iter=20000).fit(a, ytr)
+    m = LassoCV(cv=TimeSeriesSplit(5), alphas=40, max_iter=20000).fit(a, ytr)
     return m.predict(b), m.coef_ != 0
 
 
