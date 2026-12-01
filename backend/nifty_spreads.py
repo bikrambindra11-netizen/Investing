@@ -2,12 +2,14 @@
 actually get (sell at the bid, buy at the ask), checked against Nifty's real moves in past expiry weeks.
 
 Usage: python -m backend.nifty_spreads EXPIRY OUT.json      e.g. 2026-12-08
+       python -m backend.nifty_spreads rule OUT.json [8.5] [CE|PE]   the owner's rule: the option whose bid is
+       closest to the target premium on the next weekly expiry, with every hedge choice
 
 For each spread: credit received, maximum loss, breakeven, and from the 363 past weekly expiries (each week's move
 scaled to today's VIX-based expected move, sigma = VIX x sqrt(days/252)):
   - chance Nifty closed above the sold strike / above breakeven / above the bought strike (full loss)
   - chance it touched the sold strike during the week
-  - average result per lot-unit in points (credit minus the average payout, minus 4 points of costs)
+  - average result per lot-unit in points (credit minus the average payout, minus charges (about 0.25 points per leg; prices are taken at the bid/ask, so slippage is already included))
   - the same average in a "stressed" week where moves are 25% bigger than VIX implies (event weeks, e.g. RBI)
   - what the market's own prices imply: credit / width is roughly the market's probability of a full loss
 Analysis only: the owner picks strikes and size and places any trade."""
@@ -23,7 +25,8 @@ from backend import nifty_model as nm
 from backend.app import derivatives as dv
 
 IST = ZoneInfo("Asia/Kolkata")
-COST = 4.0  # points per spread: 2 legs x ~2 points (charges + slippage)
+COST_LEG = 0.25  # points per unit per leg: brokerage, STT, exchange and stamp charges (prices already at bid/ask, so slippage is included)
+COST = 2 * COST_LEG
 
 
 def history_z(start="2019-12-19"):
@@ -44,7 +47,85 @@ def trading_days(today: date, expiry: date) -> int:
     return len(pd.bdate_range(today, expiry)) - 1
 
 
+def next_expiry(today: date) -> str:
+    """Next weekly Nifty expiry with a live option chain (Tuesday; the trading day before it on a holiday)."""
+    from datetime import timedelta
+    d = today + timedelta(days=1)
+    while d.weekday() != 1:
+        d += timedelta(days=1)
+    for back in range(0, 4):
+        e = (d - timedelta(days=back)).isoformat()
+        if dv.option_chain("NSE_INDEX|Nifty 50", e):
+            return e
+    return d.isoformat()
+
+
+def premium_rule(expiry: str, target: float = 8.5, side: str = "CE") -> dict:
+    """The owner's rule: sell the option whose bid is closest to `target` rupees. For it, every hedge (buying the
+    next options further out) with its numbers, plus the unhedged sale, checked against past expiry weeks."""
+    zc, zh, d = history_z()
+    zl = None
+    if side == "PE":
+        df, us = nm.load()
+        dd = nm.features(df, us)
+        ex = [i for i in nm.expiry_days(dd["date"]) if str(dd["date"][i].date()) >= "2019-12-19"]
+        zl = np.array([math.log(min(dd["low"][a + 1:b + 1]) / dd["close"][a]) / (dd["vix"][a] / 100 * math.sqrt((b - a) / 252)) for a, b in zip(ex[:-1], ex[1:])])
+    chain = dv.read_chain(dv.option_chain("NSE_INDEX|Nifty 50", expiry))
+    S = chain["spot"]
+    vix = float(d["vix"].iloc[-1])
+    n = trading_days(datetime.now(IST).date(), date.fromisoformat(expiry))
+    sig = vix / 100 * math.sqrt(n / 252)
+    key = "ce" if side == "CE" else "pe"
+    opts = {r["strike"]: r for r in chain["rows"] if (r[key].get("bid_price") or 0) > 0
+            and (r["strike"] > S if side == "CE" else r["strike"] < S)}
+    k1 = min(opts, key=lambda k: abs(opts[k][key]["bid_price"] - target))
+    bid = opts[k1][key]["bid_price"]
+    ST = S * np.exp(zc * sig)
+    ST_s = S * np.exp(zc * sig * 1.25)
+    ext = S * np.exp((zh if side == "CE" else zl) * sig)
+    sign = 1 if side == "CE" else -1
+
+    def payout(st, k):
+        return np.maximum(sign * (st - k), 0)
+    away = sign * (k1 - S)
+    base = {"side": side, "sell_strike": k1, "sell_bid": bid, "points_away": round(away), "sigma_away": round(abs(math.log(k1 / S)) / sig, 2),
+            "sell_iv": opts[k1][f"{key}_g"].get("iv"), "sell_oi": opts[k1][key].get("oi"),
+            "p_close_beyond_pct": round(float(np.mean(sign * (ST - k1) > 0)) * 100, 1),
+            "p_touch_pct": round(float(np.mean(sign * (ext - k1) > 0)) * 100, 1)}
+    naked = payout(ST, k1)
+    base["unhedged"] = {"credit": bid, "avg_result_pts": round(float(bid - naked.mean() - COST_LEG), 2),
+                        "avg_result_stressed_pts": round(float(bid - payout(ST_s, k1).mean() - COST_LEG), 2),
+                        "worst_week_pts": round(float(bid - naked.max() - COST_LEG), 1), "max_loss": "unlimited"}
+    hedges = []
+    for w in (50, 100, 150, 200, 300, 500):
+        k2 = k1 + sign * w
+        r2 = next((r for r in chain["rows"] if r["strike"] == k2), None)
+        if not r2 or not r2[key].get("ask_price"):
+            continue
+        credit = bid - r2[key]["ask_price"]
+        pay = np.minimum(payout(ST, k1), w)
+        pay_s = np.minimum(payout(ST_s, k1), w)
+        hedges.append({"buy_strike": k2, "width": w, "buy_ask": r2[key]["ask_price"], "net_credit": round(credit, 2),
+                       "max_loss": round(w - credit, 2), "breakeven": round(k1 + sign * credit, 1),
+                       "p_loss_pct": round(float(np.mean(sign * (ST - (k1 + sign * credit)) > 0)) * 100, 1),
+                       "p_full_loss_pct": round(float(np.mean(sign * (ST - k2) > 0)) * 100, 1),
+                       "avg_result_pts": round(float(credit - pay.mean() - COST), 2),
+                       "avg_result_stressed_pts": round(float(credit - pay_s.mean() - COST), 2),
+                       "worst_week_pts": round(float(credit - pay.max() - COST), 1)})
+    return {"expiry": expiry, "spot": S, "vix": vix, "trading_days": n, "sigma_pts": round(S * sig), "target_premium": target,
+            "weeks_tested": len(zc), **base, "hedges": hedges, "generated_at": datetime.now(IST).isoformat(timespec="seconds")}
+
+
 def main() -> None:
+    if sys.argv[1] == "rule":  # python -m backend.nifty_spreads rule OUT.json [target] [CE|PE]
+        out_path = sys.argv[2]
+        target = float(sys.argv[3]) if len(sys.argv) > 3 else 8.5
+        side = sys.argv[4] if len(sys.argv) > 4 else "CE"
+        res = premium_rule(next_expiry(datetime.now(IST).date()), target, side)
+        with open(out_path, "w") as fh:
+            json.dump(res, fh, indent=1, default=str)
+        print(json.dumps(res, indent=1, default=str))
+        return
     expiry, out_path = sys.argv[1], sys.argv[2]
     zc, zh, d = history_z()
     chain = dv.read_chain(dv.option_chain("NSE_INDEX|Nifty 50", expiry))
