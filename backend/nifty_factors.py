@@ -7,10 +7,12 @@ Explanatory variables: only information known before 09:15 IST on day t:
   - US session that closed before India opened: Dow, S&P 500, Nasdaq, Russell 2000, US VIX, MOVE (bond volatility),
     US 10-year, 5-year and 3-month yields, dollar index, Indian ADRs (ICICI, HDFC Bank, Infosys, Wipro), India ETFs
     (INDA move after India's close, SMIN small caps), emerging markets ETF (EEM)
-  - commodities (last settlement): Brent, WTI, gold, silver, copper, natural gas; Bitcoin
+  - commodities (last settlement): Brent, WTI, diesel, gasoline, natural gas, gold, silver, platinum, palladium,
+    copper, aluminium, zinc, US steel (HRC), iron ore, wheat, corn, soybeans, sugar, cotton, coffee, a broad commodity
+    index (DBC) and a base-metals index (DBB); Bitcoin
   - Europe's last close: FTSE, DAX, Euro Stoxx 50; Asia's previous close: Nikkei, Hang Seng, Shanghai, Kospi, Taiwan
-  - India: Nifty returns lags 1-5, Bank Nifty previous day, India VIX level and change, previous day's range, gap and
-    open-to-close move, 5- and 20-day momentum, distance from 20- and 200-day averages, RSI(14), rupee change
+  - India: Nifty returns lags 1-5, Bank Nifty previous day, India VIX level and change, previous day's range and gap,
+    20-day momentum (5-day momentum and the previous open-to-close move are exact sums of other variables, so left out), distance from 20- and 200-day averages, RSI(14), rupee change
   - calendar: Monday, Friday, expiry day, day before expiry, month end, first days of month, day after a holiday
   - separately, over the last ~2 years only (hourly data limit): the Asian morning move before India opens
     (Nikkei, Kospi, Hang Seng from their previous close to the last hourly bar finished before 09:10 IST)
@@ -48,6 +50,10 @@ SERIES = [
     ("dxy", "DX-Y.NYB", "ret"), ("usdinr", "INR=X", "ret"),
     ("brent", "BZ=F", "ret"), ("wti", "CL=F", "ret"), ("gold", "GC=F", "ret"), ("silver", "SI=F", "ret"),
     ("copper", "HG=F", "ret"), ("natgas", "NG=F", "ret"), ("btc", "BTC-USD", "ret"),
+    ("aluminium", "ALI=F", "ret"), ("zinc", "ZNC=F", "ret"), ("steel_hrc", "HRC=F", "ret"), ("iron_ore", "TIO=F", "ret"),
+    ("platinum", "PL=F", "ret"), ("palladium", "PA=F", "ret"), ("diesel", "HO=F", "ret"), ("gasoline", "RB=F", "ret"),
+    ("wheat", "ZW=F", "ret"), ("corn", "ZC=F", "ret"), ("soybeans", "ZS=F", "ret"), ("sugar", "SB=F", "ret"),
+    ("cotton", "CT=F", "ret"), ("coffee", "KC=F", "ret"), ("commodity_index", "DBC", "ret"), ("base_metals", "DBB", "ret"),
     ("eem", "EEM", "ret"), ("inda", "INDA", "ret"), ("smin", "SMIN", "ret"),
     ("adr_icici", "IBN", "ret"), ("adr_hdfcb", "HDB", "ret"), ("adr_infy", "INFY", "ret"), ("adr_wipro", "WIT", "ret"),
     ("ftse", "^FTSE", "ret"), ("dax", "^GDAXI", "ret"), ("stoxx50", "^STOXX50E", "ret"),
@@ -126,7 +132,7 @@ def build() -> tuple[pd.DataFrame, list[str], list[str]]:
     up, dn = delta.clip(lower=0).ewm(alpha=1 / 14).mean(), (-delta.clip(upper=0)).ewm(alpha=1 / 14).mean()
     d["rsi14"] = (100 - 100 / (1 + up / dn)).shift(1)
     india = ["nifty_lag1", "nifty_lag2", "nifty_lag3", "nifty_lag4", "nifty_lag5", "absret_prev", "range_prev", "gap_prev",
-             "oc_prev", "vix_prev", "vix_chg", "mom5", "mom20", "dist20", "dist200", "rsi14"]
+             "vix_prev", "vix_chg", "mom20", "dist20", "dist200", "rsi14"]
     ex = set(nm.expiry_days(d["date"]))
     d["cal_monday"] = (d["date"].dt.weekday == 0).astype(float)
     d["cal_friday"] = (d["date"].dt.weekday == 4).astype(float)
